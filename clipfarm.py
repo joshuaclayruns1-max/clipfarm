@@ -67,6 +67,10 @@ DEFAULT_CONFIG = {
         "enabled": True, "seconds": 3, "font": "Arial", "font_size": 74,
         "color": "#FFFFFF", "box_color": "#000000", "margin_v": 260,
     },
+    "caption_style": "words",  # words = word-by-word captions | quote = one big quote + emojis
+    "quote": {"font_file": None, "emoji_font_file": None, "font_size": 76, "color": "#FFFFFF",
+              "outline_color": "#000000", "outline": 4, "position": 0.62, "side_margin": 70,
+              "uppercase": False, "wrap_in_quotes": True, "show_hook": False},
     "credit": {"enabled": True, "font": "Arial", "font_size": 40, "corner": "top-left",
                "color": "#FFFFFF", "opacity": 0.85},
     "video": {"fps": 30, "crf": 20, "preset": "medium", "audio_bitrate": "160k",
@@ -368,9 +372,11 @@ MOMENT_SCHEMA = {
                     "score": {"type": "integer"},
                     "caption": {"type": "string"},
                     "hashtags": {"type": "array", "items": {"type": "string"}},
+                    "quote": {"type": "string"},
+                    "emojis": {"type": "string"},
                 },
                 "required": ["start_sentence", "end_sentence", "hook_line", "reason", "score",
-                             "caption", "hashtags"],
+                             "caption", "hashtags", "quote", "emojis"],
                 "additionalProperties": False,
             },
         }
@@ -385,7 +391,8 @@ CLAUDE_SYSTEM = (
 )
 
 
-def claude_prompt(title: str, lines: str, n: int, mn: int, mx: int) -> str:
+def claude_prompt(title: str, lines: str, n: int, mn: int, mx: int, extra: str = "") -> str:
+    extra = f"\nAbout this content:\n{extra.strip()}\n" if extra and extra.strip() else ""
     return f"""Below is part of the timestamped transcript of the video "{title}".
 Each line is one sentence: S<id> [start-end seconds] text.
 
@@ -404,8 +411,11 @@ Pick up to {n} of the best moments for vertical short-form clips. Rules:
 - reason: one short sentence on why this moment works.
 - caption: a post caption under 110 characters, no hashtags.
 - hashtags: 3-5 relevant hashtags, each starting with #.
+- quote: the single funniest or most quotable line said in the moment, word for word
+  (you may trim it), at most 10 words, no quotation marks. It is shown big on screen.
+- emojis: 1-3 emojis that match the vibe of the quote, e.g. 😭 💀 🥀 💔 😂 🤨, no spaces.
 Return fewer moments (or none) if this part has no strong ones.
-
+{extra}
 Transcript:
 {lines}"""
 
@@ -436,7 +446,8 @@ def find_moments_claude(title: str, sentences: list[dict], cfg: dict) -> list[di
             model=ccfg["model"],
             max_tokens=16000,
             system=CLAUDE_SYSTEM,
-            messages=[{"role": "user", "content": claude_prompt(title, lines, n, mn, mx)}],
+            messages=[{"role": "user", "content": claude_prompt(title, lines, n, mn, mx,
+                                                                         ccfg.get("extra_instructions", ""))}],
             output_config={"effort": ccfg.get("effort", "medium"),
                            "format": {"type": "json_schema", "schema": MOMENT_SCHEMA}},
         )
@@ -474,6 +485,8 @@ def find_moments_claude(title: str, sentences: list[dict], cfg: dict) -> list[di
                 "score": int(min(10, max(1, m.get("score", 5)))),
                 "caption": m.get("caption", "").strip(),
                 "hashtags": m.get("hashtags", []),
+                "quote": m.get("quote", "").strip(),
+                "emojis": m.get("emojis", "").strip(),
                 "method": "claude",
             })
     return pick_non_overlapping(candidates, n)
@@ -626,6 +639,7 @@ def find_moments_heuristic(video: Path, sentences: list[dict], words: list[dict]
         out.append({
             "start": c["start"], "end": c["end"], "score": int(round(c["score"])),
             "hook_line": heuristic_hook(seg, hype), "reason": c["reason"],
+            **heuristic_quote(seg, hype),
             "caption": "", "hashtags": [], "method": "heuristic",
         })
     return out
@@ -636,6 +650,25 @@ def strip_fillers(text: str) -> str:
     while words and norm_word(words[0]) in LEADING_FILLERS:
         words = words[1:]
     return " ".join(words) or text
+
+
+def heuristic_quote(seg: list[dict], hype: set) -> dict:
+    """Pick a short, punchy line for the quote style, plus emojis that fit it."""
+    def punch(s):
+        t = strip_fillers(s["text"]).strip()
+        toks = [norm_word(x) for x in t.split()]
+        return (2.0 * t.endswith("!") + 1.5 * t.endswith("?") + 1.5 * sum(x in hype for x in toks)
+                + 2.0 * bool(LAUGH.search(t)) - (2 if BACKREF.search(t) else 0)
+                - 0.25 * max(0, len(toks) - 10) - (3 if len(toks) < 3 else 0))
+    best = max(seg, key=punch)
+    words = strip_fillers(best["text"]).split()
+    quote = " ".join(words[:10]).rstrip(",;:")
+    if len(words) > 10:
+        quote += "…"
+    text = best["text"]
+    emojis = "😭😂" if LAUGH.search(text) else "🤨" if text.rstrip().endswith("?") else \
+        "😳" if text.rstrip().endswith("!") else "💀"
+    return {"quote": quote[:1].upper() + quote[1:], "emojis": emojis}
 
 
 def heuristic_hook(seg: list[dict], hype: set) -> str:
@@ -826,7 +859,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = []
     rel = [{**w, "start": w["start"] - clip_start, "end": w["end"] - clip_start}
            for w in words if w["end"] > clip_start and w["start"] < clip_start + clip_dur]
-    groups = group_words(rel, cc)
+    quote_style = cfg.get("caption_style") == "quote"
+    groups = [] if quote_style else group_words(rel, cc)
     for gi, g in enumerate(groups):
         nxt_start = groups[gi + 1][0]["start"] if gi + 1 < len(groups) else clip_dur
         g_end = min(nxt_start, g[-1]["end"] + 0.5, clip_dur)
@@ -841,12 +875,201 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 continue
             parts = [f"{{\\c{hi}}}{t}{{\\c{base}}}" if k == wi else t for k, t in enumerate(texts)]
             lines.append(f"Dialogue: 1,{ass_time(s)},{ass_time(e)},Caption,,0,0,0,,{' '.join(parts)}")
-    if hc.get("enabled", True) and hook:
+    if hc.get("enabled", True) and hook and (not quote_style or cfg["quote"].get("show_hook")):
         lines.append(f"Dialogue: 2,{ass_time(0)},{ass_time(min(hc['seconds'], clip_dur))},Hook,,0,0,0,,"
                      f"{{\\fad(120,250)}}{ass_escape(hook)}")
     if kc.get("enabled", True) and handle:
         lines.append(f"Dialogue: 0,{ass_time(0)},{ass_time(clip_dur)},Credit,,0,0,0,,{ass_escape(handle)}")
     return head + "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------------------
+# 4b-2. "Quote" caption style: one big quote + colour emoji, drawn as a transparent PNG
+# (ffmpeg's subtitle renderer can't draw colour emoji, so this part uses Pillow)
+# --------------------------------------------------------------------------------------
+
+TEXT_FONT_CANDIDATES = [
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",   # Mac
+    "/Library/Fonts/Arial Bold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/arialbd.ttf",                        # Windows
+    "C:/Windows/Fonts/segoeuib.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",  # Linux
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+EMOJI_FONT_CANDIDATES = [
+    "/System/Library/Fonts/Apple Color Emoji.ttc",         # Mac
+    "C:/Windows/Fonts/seguiemj.ttf",                       # Windows
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",   # Linux
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+]
+
+
+def first_existing(paths: list[str], override: str | None) -> str | None:
+    for p in ([override] if override else []) + paths:
+        if p and Path(p).expanduser().exists():
+            return str(Path(p).expanduser())
+    return None
+
+
+def _is_emoji_cp(cp: int) -> bool:
+    return (0x1F000 <= cp <= 0x1FAFF or 0x2600 <= cp <= 0x27BF or 0x2B00 <= cp <= 0x2BFF
+            or 0x2300 <= cp <= 0x23FF or cp in (0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139,
+                                                  0x3030, 0x303D))
+
+
+def split_emoji(text: str) -> list[tuple[str, str, bool]]:
+    """Split into tokens: (kind 'word'|'emoji', text, space_before)."""
+    tokens, i, n, space = [], 0, len(text), False
+    while i < n:
+        ch = text[i]
+        cp = ord(ch)
+        if ch.isspace():
+            space, i = True, i + 1
+            continue
+        if _is_emoji_cp(cp):
+            j = i + 1
+            if 0x1F1E6 <= cp <= 0x1F1FF and j < n and 0x1F1E6 <= ord(text[j]) <= 0x1F1FF:
+                j += 1  # flag = two regional indicators
+            while j < n:
+                c = ord(text[j])
+                if c in (0xFE0F, 0x20E3) or 0x1F3FB <= c <= 0x1F3FF:
+                    j += 1
+                elif c == 0x200D and j + 1 < n:
+                    j += 2
+                else:
+                    break
+            tokens.append(("emoji", text[i:j], space))
+            i, space = j, False
+            continue
+        j = i
+        while j < n and not text[j].isspace() and not _is_emoji_cp(ord(text[j])):
+            j += 1
+        tokens.append(("word", text[i:j], space))
+        i, space = j, False
+    return tokens
+
+
+_emoji_cache: dict = {}
+
+
+def render_emoji(cluster: str, height: int, font_path: str):
+    """Render one emoji with the system colour-emoji font, scaled to `height` px."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    key = (cluster, height, font_path)
+    if key in _emoji_cache:
+        return _emoji_cache[key]
+    img = None
+    # colour emoji fonts are often bitmap fonts that only load at fixed sizes
+    for size in (height, 109, 160, 137, 96, 64):
+        try:
+            font = ImageFont.truetype(font_path, size)
+            canvas = Image.new("RGBA", (size * 3, size * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(canvas).text((size // 2, size // 4), cluster, font=font, embedded_color=True)
+        except (OSError, ValueError):
+            continue
+        bbox = canvas.getbbox()
+        if bbox:
+            img = canvas.crop(bbox)
+            break
+    if img is not None:
+        img = img.resize((max(1, round(img.width * height / img.height)), height), Image.LANCZOS)
+    _emoji_cache[key] = img
+    return img
+
+
+def render_quote_png(text: str, path: Path, cfg: dict) -> tuple[int, int] | None:
+    """Draw the quote centred on a 1080-wide transparent PNG. Returns (width, height)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    except ImportError:
+        warn("Pillow is not installed (pip install -r requirements.txt) - skipping the quote text.")
+        return None
+    qc = cfg["quote"]
+    font_path = first_existing(TEXT_FONT_CANDIDATES, qc.get("font_file"))
+    if not font_path:
+        warn("No bold font found for the quote text - set quote.font_file in config.yaml.")
+        return None
+    emoji_font = first_existing(EMOJI_FONT_CANDIDATES, qc.get("emoji_font_file"))
+    stroke = int(qc["outline"])
+    max_w = 1080 - 2 * int(qc["side_margin"])
+    tokens = split_emoji(text)
+    if not emoji_font and any(k == "emoji" for k, _, _ in tokens):
+        warn("Couldn't draw emoji (no colour emoji font found) - leaving them out.")
+
+    def layout(size: int):
+        font = ImageFont.truetype(font_path, size)
+        emo_h = int(size * 1.05)
+        space_w = font.getlength(" ")
+        items = []  # (kind, obj, width, space_before)
+        for kind, tok, sp in tokens:
+            if kind == "emoji":
+                im = render_emoji(tok, emo_h, emoji_font) if emoji_font else None
+                if im is not None:
+                    items.append(("emoji", im, im.width, sp))
+            else:
+                items.append(("word", tok, font.getlength(tok) + 2 * stroke, sp))
+        lines, cur, cur_w = [], [], 0.0
+        for it in items:
+            gap = (space_w if it[3] else (6 if it[0] == "emoji" else 0)) if cur else 0
+            if cur and cur_w + gap + it[2] > max_w:
+                lines.append((cur, cur_w))
+                cur, cur_w, gap = [], 0.0, 0
+            cur.append((it, gap))
+            cur_w += gap + it[2]
+        if cur:
+            lines.append((cur, cur_w))
+        return font, emo_h, lines
+
+    # shrink the text (down to 75%) until emoji aren't stranded on their own line
+    base = int(qc["font_size"])
+    for size in range(base, int(base * 0.75) - 1, -2):
+        font, emo_h, lines = layout(size)
+        orphan = len(lines) > 1 and all(it[0] == "emoji" for it, _ in lines[-1][0])
+        if not orphan:
+            break
+    if not lines:
+        return None
+    asc, desc = font.getmetrics()
+    pad = 40
+    line_h = int(max(asc + desc, emo_h) * 1.12) + 2 * stroke
+    W, H = 1080, line_h * len(lines) + 2 * pad
+    fg = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(fg)
+    for li, (line, lw) in enumerate(lines):
+        x = (W - lw) / 2
+        baseline = pad + li * line_h + stroke + asc + (line_h - 2 * stroke - asc - desc) / 2
+        for (kind, obj, w, _), gap in line:
+            x += gap
+            if kind == "word":
+                draw.text((x + stroke, baseline), obj, font=font, fill=qc["color"], anchor="ls",
+                          stroke_width=stroke, stroke_fill=qc["outline_color"])
+            else:
+                y = int(baseline - asc * 0.92 + (asc * 0.92 + desc * 0.25 - obj.height) / 2)
+                fg.alpha_composite(obj, (int(x), max(0, y)))
+            x += w
+    # soft drop shadow under everything
+    alpha = fg.getchannel("A").filter(ImageFilter.GaussianBlur(8))
+    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    shadow.putalpha(alpha.point(lambda a: int(a * 0.6)))
+    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    out.alpha_composite(shadow, (0, 6))
+    out.alpha_composite(fg)
+    out.save(path)
+    return W, H
+
+
+def quote_text(moment: dict, cfg: dict) -> str:
+    q = (moment.get("quote") or moment.get("hook_line") or "").strip().strip('"“”')
+    if not q:
+        return ""
+    if cfg["quote"].get("uppercase"):
+        q = q.upper()
+    if cfg["quote"].get("wrap_in_quotes", True):
+        q = f"“{q}”"
+    emojis = (moment.get("emojis") or "").strip()
+    return f"{q} {emojis}".strip()
 
 
 # --------------------------------------------------------------------------------------
@@ -889,7 +1112,7 @@ def render_clip(video: Path, info: dict, moment: dict, handle: str, words: list[
     vf = None
     if abs(src_ar - target_ar) < 0.02:
         mode_used = "scale"
-        vf = f"[0:v]scale=1080:1920:flags=lanczos,setsar=1,fps={fps:g},ass=clip.ass[v]"
+        vf = f"[0:v]scale=1080:1920:flags=lanczos,setsar=1,fps={fps:g}[pre]"
     elif mode == "face" and src_ar > target_ar:
         crop_w = int(sh * target_ar) // 2 * 2
         say(f"    tracking faces...")
@@ -898,7 +1121,7 @@ def render_clip(video: Path, info: dict, moment: dict, handle: str, words: list[
             x0 = write_sendcmd(keys, dur, fps, work / "crop.cmd")
             mode_used = "face"
             vf = (f"[0:v]fps={fps:g},sendcmd=f=crop.cmd,crop@face=w={crop_w}:h={sh // 2 * 2}:"
-                  f"x={int(x0) // 2 * 2}:y=0,scale=1080:1920:flags=lanczos,setsar=1,ass=clip.ass[v]")
+                  f"x={int(x0) // 2 * 2}:y=0,scale=1080:1920:flags=lanczos,setsar=1[pre]")
         else:
             say("    no steady face found - using blurred-background layout")
     if vf is None:
@@ -907,8 +1130,21 @@ def render_clip(video: Path, info: dict, moment: dict, handle: str, words: list[
               "[bgs]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
               "boxblur=luma_radius=12:luma_power=2,scale=1080:1920,eq=brightness=-0.06[bg];"
               "[fgs]scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos[fg];"
-              f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps:g},ass=clip.ass[v]")
+              f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps:g}[pre]")
 
+    extra_inputs = []
+    quote_png = None
+    if cfg.get("caption_style") == "quote":
+        qtext = quote_text(moment, cfg)
+        size = render_quote_png(qtext, work / "quote.png", cfg) if qtext else None
+        if size:
+            quote_png = size
+            extra_inputs = ["-i", "quote.png"]
+    if quote_png:
+        qy = int(cfg["quote"]["position"] * 1920 - quote_png[1] / 2)
+        vf += f";[pre][1:v]overlay=0:{qy}:format=auto,ass=clip.ass[v]"
+    else:
+        vf += ";[pre]ass=clip.ass[v]"
     filters = vf
     maps = ["-map", "[v]"]
     if info["has_audio"]:
@@ -924,7 +1160,7 @@ def render_clip(video: Path, info: dict, moment: dict, handle: str, words: list[
         maps += ["-map", "[a]"]
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
-           "-i", str(video), "-filter_complex", filters, *maps,
+           "-i", str(video), *extra_inputs, "-filter_complex", filters, *maps,
            "-c:v", "libx264", "-preset", v["preset"], "-crf", str(v["crf"]), "-pix_fmt", "yuv420p",
            "-profile:v", "high", "-c:a", "aac", "-b:a", v["audio_bitrate"], "-ar", "48000",
            "-movflags", "+faststart", str(out_mp4.resolve())]
@@ -1028,7 +1264,7 @@ def process_source(row: dict, cfg: dict, args, used_names: set) -> list[dict]:
     say("[3/5] Finding the best moments")
     use_claude = bool(os.environ.get("ANTHROPIC_API_KEY")) and not args.no_claude
     method = "claude" if use_claude else "heuristic"
-    sig = {"method": method, "n": cfg["clips_per_video"], "min": cfg["min_clip_seconds"],
+    sig = {"method": method, "n": cfg["clips_per_video"], "v": 2, "min": cfg["min_clip_seconds"],
            "max": cfg["max_clip_seconds"], "model": cfg["claude"]["model"] if use_claude else None,
            "transcript_model": transcript.get("model")}
     cache = outdir / "moments.json"

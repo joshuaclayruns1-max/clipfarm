@@ -9,6 +9,10 @@ max_clip_seconds: 60      # longest allowed clip
 # blur  = whole original video in the middle, on top of a blurred, zoomed copy of itself
 crop_mode: face
 
+# quote = one big quote with emojis in the middle of the screen (meme style, no hook box)
+# words = word-by-word captions in the lower third with the spoken word highlighted
+caption_style: quote
+
 downloads_dir: downloads
 output_dir: output
 
@@ -22,6 +26,11 @@ claude:                   # only used when ANTHROPIC_API_KEY is set
   model: claude-opus-5-5
   effort: medium          # low | medium | high  (higher = more thorough, costs more)
   chunk_minutes: 10       # transcript is sent in pieces this long
+  # Optional: describe the content or campaign so Claude knows what to look for.
+  extra_instructions: >-
+    These are livestreams and videos from gaming creators, often playing GTA VI.
+    Prioritise funny reactions, rage moments, chaotic or unexpected gameplay, banter
+    with friends or chat, and quotable one-liners.
 
 captions:
   font: Arial             # any font installed on your computer, e.g. "Arial Black", "Montserrat"
@@ -38,7 +47,20 @@ captions:
   shadow: 2
   margin_v: 520           # distance from the bottom (1920 tall). 520 = lower third
 
-hook:
+quote:                    # used when caption_style is quote
+  font_size: 76
+  color: "#FFFFFF"
+  outline_color: "#000000"
+  outline: 4
+  position: 0.62          # vertical centre of the quote (0 = top, 1 = bottom)
+  side_margin: 70
+  uppercase: false
+  wrap_in_quotes: true    # adds “ ” around the quote
+  show_hook: false        # also show the hook box at the top?
+  font_file: null         # path to a .ttf/.otf to use instead of Arial Bold
+  emoji_font_file: null   # null = your computer's colour emoji font
+
+hook:                     # used when caption_style is words (or quote.show_hook is true)
   enabled: true
   seconds: 3              # how long the hook text stays at the top
   font: Arial

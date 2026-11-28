@@ -7,7 +7,7 @@ For every video in `sources.csv` it:
 1. downloads it (YouTube or other links) or uses your local file
 2. writes down every word with exact timestamps (runs on your computer with faster-whisper)
 3. picks the best 20-60 second moments, using Claude if you have an API key, otherwise a built-in scoring method
-4. cuts each moment to 1080x1920, follows the speaker's face, adds word-by-word captions, a hook line at the top, your credit to the creator, and evens out the volume
+4. cuts each moment to 1080x1920, follows the speaker's face, adds captions (a big meme-style quote with emojis, or word-by-word captions), your credit to the creator, and evens out the volume
 5. saves `output/<video title>/clip_01.mp4` plus `clip_01.txt` with a caption, hashtags and the credit line
 6. lists every clip in `output/report.csv`
 
@@ -184,9 +184,12 @@ Open `config.yaml` in any text editor. Every setting has a note next to it. The 
 |---|---|---|
 | `clips_per_video` | clips per video | 5 |
 | `min_clip_seconds` / `max_clip_seconds` | clip length range | 20 / 60 |
+| `caption_style` | `quote` = one big quote with emojis mid-screen, meme style; `words` = word-by-word captions with the spoken word in yellow, plus a hook line at the top | quote |
+| `claude.extra_instructions` | tell Claude what the content is and what to look for (e.g. GTA VI streams, funny reactions) | gaming streams |
 | `crop_mode` | `face` follows the speaker; `blur` puts the full video over a blurred copy | face |
 | `whisper.model` | `tiny`, `base`, `small`, `medium`, `large-v3` (bigger is more accurate but slower) | small |
 | `captions.*` | font, size, colours, words per line, position | bold white, yellow word, lower third |
+| `quote.*` | quote size, position, colours, font | |
 | `hook.*` / `credit.*` | hook text and credit look and position | |
 
 If `face` mode can't find a steady face (screen recordings, gameplay, wide shots), that clip automatically uses the blur layout. `report.csv` shows which layout each clip got.
@@ -200,6 +203,8 @@ If `face` mode can't find a steady face (screen recordings, gameplay, wide shots
 - **YouTube download errors**: YouTube changes often. Update the downloader first:
   `python -m pip install -U "yt-dlp[default]"`
   If the error mentions a "JavaScript runtime", yt-dlp needs Deno, a small extra tool. It's **⚠️ system-wide**: `brew install deno` (Mac) or `winget install DenoLand.Deno` (Windows).
+- **Emoji missing from the quote**: clipfarm draws emoji with your computer's colour emoji font (Apple Color Emoji on Mac, Segoe UI Emoji on Windows). If they don't appear, set `quote.emoji_font_file` in `config.yaml` to that font's file.
+- **Music**: clipfarm doesn't add music. Add it in TikTok, Reels or Shorts when you upload, using the app's sound library, so it's licensed for that platform.
 - **Captions in the wrong font**: the font named in `config.yaml` must be installed on your computer. Otherwise a similar font is used.
 - **Transcription is slow**: set `whisper.model: base` in `config.yaml`.
 - **A video failed**: clipfarm moves on to the next video and lists failures at the end.
