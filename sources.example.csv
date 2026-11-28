@@ -1,0 +1,4 @@
+source,creator_handle,permission
+https://www.youtube.com/watch?v=VIDEO_ID,@creatorname,Whop campaign: Example Campaign
+footage/podcast_ep12.mp4,@podcasthost,creator allows clipping
+https://www.youtube.com/watch?v=ANOTHER_ID,@someone,
